@@ -47,8 +47,8 @@ type TracedError struct {
 	StatusCode int
 	// FaultCode identifies the cause of the error, independent of its status code, such as "ack_timeout".
 	FaultCode string
-	// Hop is the number of hops the error traveled between processes since it was created.
-	// A transport that carries the error to another process increments it.
+	// Hop counts the hops the error has made, as the transport that carries it defines them.
+	// The package never increments it.
 	Hop        int
 	Trace      string
 	Properties map[string]any

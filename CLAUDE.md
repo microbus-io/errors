@@ -20,17 +20,18 @@ sets the trace ID. The bracketed form is recognized only where a property name w
 as the value of a property stays a value. Its characters are restricted to ASCII letters, digits, `_`, `-` and `.`,
 so that a property name that merely starts and ends with brackets is not taken for a fault code.
 
-### The hop counts from where the error was created
+### The module carries the hop, and the transport defines it
 
-`Hop` lets the recipient of an error tell where it was created: at 0 in its own process, at 1 by the process it
-called, and further away above that. It is inherited like the status code, from the first TracedError that an error
-wraps, and nothing sets it explicitly. A fault code given explicitly does not reset it: tying the hop to the fault code
-would let a process that tags an error it received, even with the code it already had, make that error read as its
-own.
+`Hop` counts the hops an error has made, and what a hop is belongs to the transport that carries errors between
+processes, not to this module. A transport might count each reply that brings an error back to a caller, so that hop 0
+is an error raised in the caller's own process and a higher hop one that came from further down the call chain. The
+module carries the count without changing it: it is inherited like the status code, from the first TracedError that an
+error wraps, nothing in the module sets it explicitly, and `UnmarshalJSON` restores it as it was marshaled. Decoding an
+error is not always a hop, as when an error is stored and read back, and which decodes are hops is the transport's to
+say.
 
-The module does not count hops, and `UnmarshalJSON` does not increment `Hop`. A JSON round trip is not always a hop
-between processes, as when an error is stored and read back. The transport that carries errors between processes
-increments `Hop`.
+A fault code given explicitly does not reset the hop. Tying the hop to the fault code would let a process that tags an
+error it received, even with the code it already had, restart the count.
 
 ### Reserved names take precedence over properties
 

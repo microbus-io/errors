@@ -237,7 +237,7 @@ func FaultCode(err error) string {
 	return Convert(err).FaultCode
 }
 
-// Hop returns the number of hops an error traveled between processes since it was created.
+// Hop returns the number of hops an error has made, as the transport that carries it defines them.
 // It is the equivalent of Convert(err).Hop.
 func Hop(err error) int {
 	if err == nil {
