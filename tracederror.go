@@ -39,17 +39,24 @@ var (
 	_ = json.Unmarshaler(&TracedError{})
 )
 
-// TracedError is a standard Go error augmented with a stack trace, status code and property bag.
+// TracedError is a standard Go error augmented with a stack trace, status code, fault code, hop and property bag.
+// The property bag of a TracedError created by this package is never nil, so properties can be added to it directly.
 type TracedError struct {
 	Err        error
 	Stack      []*StackFrame
 	StatusCode int
+	// FaultCode identifies the cause of the error, independent of its status code, such as "ack_timeout".
+	FaultCode string
+	// Hop is the number of hops the error traveled between processes since it was created.
+	// A transport that carries the error to another process increments it.
+	Hop        int
 	Trace      string
 	Properties map[string]any
 }
 
 /*
-New creates a new error, with a static or formatted message, optionally wrapping another error, attaching a status code or attaching properties.
+New creates a new error, with a static or formatted message, optionally wrapping another error, attaching a status
+code, attaching a fault code or attaching properties.
 
 In the simplest case, the pattern is a static string.
 
@@ -67,11 +74,13 @@ Properties are not part of the error's message and can be retrieved up the call 
 		"os", os,
 	)
 
-Three notable properties do not require a name: errors, integers and 32-character long hex string.
+Four notable properties do not require a name: errors, integers, 32-character long hex strings and strings enclosed
+in square brackets.
 
 	New("failed to parse form",
 		err,
 		http.StatusBadRequest,
+		"[bad_form]",
 		"ba0da7b3d3150f20702229c4521b58e9",
 		"path", r.URL.Path,
 	)
@@ -83,14 +92,20 @@ An unnamed error is interpreted to be the original source of the error. The new 
 If an error wrapped by the new error, either as an unnamed argument or with %w in the pattern, is a TracedError or wraps
 one further down its chain, the new error inherits from it:
 
-  - The first such TracedError provides the status code, trace ID and stack trace, the last of which is extended with
-    the current location.
+  - The first such TracedError provides the status code, fault code, hop, trace ID and stack trace, the last of which
+    is extended with the current location.
   - The properties of all such TracedErrors are merged, with those found first taking precedence.
-  - A status code, trace ID or property given explicitly takes precedence over an inherited one.
+  - A status code, fault code, trace ID or property given explicitly takes precedence over an inherited one.
   - Only errors that wrap a single error are looked into. An error that branches into several errors, as with
     errors.Join or fmt.Errorf with more than one %w, has no single TracedError to inherit from.
 
 An unnamed integer is interpreted to be an HTTP status code to associate with the error. If the pattern is empty, the status text is set by default.
+
+An unnamed string enclosed in square brackets is interpreted to be a fault code, which identifies the cause of the
+error independent of its status code. The brackets are not part of the fault code. Between them, only ASCII letters
+and digits, '_', '-' and '.' are allowed. A bracketed string with any other character is the name of a property.
+
+	New("card declined", http.StatusPaymentRequired, "[card_declined]")
 
 An unnamed 32-character long hex string is interpreted to be a trace ID.
 
@@ -99,7 +114,7 @@ A % sign that would format an error argument with a verb that cannot format an e
 "% d" in "100% done". The error is then wrapped instead. To be safe with other arguments, write a literal % sign as %%.
 */
 func New(pattern string, args ...any) error {
-	err := &TracedError{}
+	err := &TracedError{Properties: map[string]any{}}
 	var wrapped []error // The errors that the new error wraps, in order
 	i := 0
 	if pattern != "" {
@@ -115,9 +130,6 @@ func New(pattern string, args ...any) error {
 		}
 	}
 	for i < len(args) {
-		if err.Properties == nil {
-			err.Properties = make(map[string]any, len(args)-i)
-		}
 		switch k := args[i].(type) {
 		case int:
 			err.StatusCode = k
@@ -150,6 +162,9 @@ func New(pattern string, args ...any) error {
 			if len(k) == 32 && isHex(k) {
 				err.Trace = k
 				i++
+			} else if isFaultCode(k) {
+				err.FaultCode = k[1 : len(k)-1]
+				i++
 			} else if i < len(args)-1 {
 				err.Properties[k] = args[i+1]
 				i += 2
@@ -174,6 +189,10 @@ func New(pattern string, args ...any) error {
 			if err.StatusCode == 0 {
 				err.StatusCode = tracedErr.StatusCode
 			}
+			if err.FaultCode == "" {
+				err.FaultCode = tracedErr.FaultCode
+			}
+			err.Hop = tracedErr.Hop
 			if err.Trace == "" || err.Trace == zeroTrace {
 				err.Trace = tracedErr.Trace
 			}
@@ -181,9 +200,6 @@ func New(pattern string, args ...any) error {
 		}
 		for k, v := range tracedErr.Properties {
 			if _, ok := err.Properties[k]; !ok {
-				if err.Properties == nil {
-					err.Properties = make(map[string]any, len(tracedErr.Properties))
-				}
 				err.Properties[k] = v
 			}
 		}
@@ -195,6 +211,20 @@ func New(pattern string, args ...any) error {
 		err.StatusCode = 500
 	}
 	return traceCaller(err)
+}
+
+// isFaultCode reports whether s is a fault code enclosed in square brackets, such as "[card_declined]".
+func isFaultCode(s string) bool {
+	if len(s) < 3 || s[0] != '[' || s[len(s)-1] != ']' {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // formatArgs returns the format to pass to fmt.Errorf for the pattern, and how many of the leading args it consumes.
@@ -321,6 +351,14 @@ func (e *TracedError) String() string {
 		b.WriteString("\nstatusCode=")
 		b.WriteString(fmt.Sprintf("%d", e.StatusCode))
 	}
+	if e.FaultCode != "" {
+		b.WriteString("\nfaultCode=")
+		b.WriteString(e.FaultCode)
+	}
+	if e.Hop != 0 {
+		b.WriteString("\nhop=")
+		b.WriteString(strconv.Itoa(e.Hop))
+	}
 	if e.Trace != "" && e.Trace != zeroTrace {
 		b.WriteString("\ntrace=")
 		b.WriteString(e.Trace)
@@ -356,6 +394,16 @@ func (e *TracedError) MarshalJSON() ([]byte, error) {
 	} else {
 		delete(m, "statusCode")
 	}
+	if e.FaultCode != "" {
+		m["faultCode"] = e.FaultCode
+	} else {
+		delete(m, "faultCode")
+	}
+	if e.Hop != 0 {
+		m["hop"] = e.Hop
+	} else {
+		delete(m, "hop")
+	}
 	if e.Stack != nil {
 		m["stack"] = e.Stack
 	} else {
@@ -371,6 +419,7 @@ func (e *TracedError) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON unmarshals the error from JSON.
 // Neither the type of the error nor any errors it wraps can be restored.
+// A negative hop is restored as 0. The property bag is restored empty rather than nil if there are no properties.
 func (e *TracedError) UnmarshalJSON(data []byte) error {
 	var j StreamedError
 	err := json.Unmarshal(data, &j)
@@ -380,6 +429,8 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 	e.Err = stderrors.New(j.Error)
 	e.Stack = slices.DeleteFunc(j.Stack, func(frame *StackFrame) bool { return frame == nil }) // Drop null frames
 	e.StatusCode = j.StatusCode
+	e.FaultCode = j.FaultCode
+	e.Hop = max(j.Hop, 0)
 	e.Trace = j.Trace
 
 	var m map[string]any
@@ -389,18 +440,19 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 	}
 	delete(m, "error")
 	delete(m, "statusCode")
+	delete(m, "faultCode")
+	delete(m, "hop")
 	delete(m, "stack")
 	delete(m, "trace")
-	if len(m) > 0 {
-		e.Properties = m
-	} else {
-		e.Properties = nil
+	if m == nil {
+		m = map[string]any{} // The JSON was null
 	}
+	e.Properties = m
 	return nil
 }
 
 // Format the error based on the verb and flag.
-// %+v and %#v print the stack trace, status code and properties. %v, %s, %q, %x and %X format the error message as
+// %+v and %#v print the stack trace, status code, fault code, hop, trace ID and properties. %v, %s, %q, %x and %X format the error message as
 // they would a standard error.
 func (e *TracedError) Format(s fmt.State, verb rune) {
 	switch verb {
@@ -419,6 +471,8 @@ func (e *TracedError) Format(s fmt.State, verb rune) {
 type StreamedError struct {
 	Error      string        `json:"error" jsonschema:"example=message"`
 	StatusCode int           `json:"statusCode,omitzero"`
+	FaultCode  string        `json:"faultCode,omitzero"`
+	Hop        int           `json:"hop,omitzero"`
 	Trace      string        `json:"trace,omitzero"`
 	Stack      []*StackFrame `json:"stack,omitzero"`
 }

@@ -16,6 +16,6 @@ limitations under the License.
 
 /*
 Package errors replaces the standard Go package, adding the ability to attach a stack trace,
-status code, and arbitrary properties to an error.
+status code, fault code, and arbitrary properties to an error.
 */
 package errors
