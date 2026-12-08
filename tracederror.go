@@ -430,7 +430,7 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 	e.Stack = slices.DeleteFunc(j.Stack, func(frame *StackFrame) bool { return frame == nil }) // Drop null frames
 	e.StatusCode = j.StatusCode
 	e.FaultCode = j.FaultCode
-	e.Hop = max(j.Hop, 0)
+	e.Hop = j.Hop
 	e.Trace = j.Trace
 
 	var m map[string]any

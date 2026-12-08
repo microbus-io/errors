@@ -904,15 +904,6 @@ func TestErrors_FaultCodeJSON(t *testing.T) {
 	assertEqual(t, "v", m["k"])
 }
 
-func TestErrors_NegativeHop(t *testing.T) {
-	t.Parallel()
-
-	var unmarshaled TracedError
-	err := json.Unmarshal([]byte(`{"error":"x","hop":-1}`), &unmarshaled)
-	assertNil(t, err)
-	assertEqual(t, 0, unmarshaled.Hop)
-}
-
 func TestErrors_PropertiesNeverNil(t *testing.T) {
 	t.Parallel()
 
