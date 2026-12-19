@@ -58,7 +58,7 @@ err := errors.New("card declined", http.StatusPaymentRequired, "[card_declined]"
 faultCode := errors.FaultCode(err) // "card_declined"
 ```
 
-An error that wraps another inherits its fault code and its hop: a count of the hops the error has made, as the transport that carries it defines them. An error that wraps more than one `TracedError`, as `errors.New("message", err1, err2)` does, inherits the fault code and hop of the first one only, even if it has no fault code and a later one does. The `errors` module does not count hops itself. A transport that carries errors between processes increments `Hop` at each hop as it defines one, for example at each reply that brings an error back to a caller, so that the caller can tell an error raised in its own process, at hop 0, from one that came from further away.
+An error that wraps another inherits its fault code. An error that wraps more than one `TracedError`, as `errors.New("message", err1, err2)` does, inherits the fault code of the first one only, even if it has no fault code and a later one does.
 
 Both `errors.New` and `errors.Trace` allow associating arbitrary properties with errors. Properties are not part of the error's `Error()` message. Rather, they can be retrieved up the call stack in a structured way. A common use case is associating a human-friendly message, and using a middleware to render custom error responses.
 
@@ -73,7 +73,7 @@ fileName := errors.Convert(err).Properties["name"] // Retrieve the property
 ```
 
 The `fmt` verb `%v` is equivalent to the `err.Error()` message and prints the error message.
-The extended verb `%+v` is equivalent to `errors.Convert(err).String()` and print the stack trace, status code, fault code, hop and associated properties.
+The extended verb `%+v` is equivalent to `errors.Convert(err).String()` and print the stack trace, status code, fault code and associated properties.
 
 ```
 strconv.ParseInt: parsing "nan": invalid syntax

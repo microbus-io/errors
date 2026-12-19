@@ -39,17 +39,14 @@ var (
 	_ = json.Unmarshaler(&TracedError{})
 )
 
-// TracedError is a standard Go error augmented with a stack trace, status code, fault code, hop and property bag.
+// TracedError is a standard Go error augmented with a stack trace, status code, fault code and property bag.
 // The property bag of a TracedError created by this package is never nil, so properties can be added to it directly.
 type TracedError struct {
 	Err        error
 	Stack      []*StackFrame
 	StatusCode int
 	// FaultCode identifies the cause of the error, independent of its status code, such as "ack_timeout".
-	FaultCode string
-	// Hop counts the hops the error has made, as the transport that carries it defines them.
-	// The package never increments it.
-	Hop        int
+	FaultCode  string
 	Trace      string
 	Properties map[string]any
 }
@@ -92,7 +89,7 @@ An unnamed error is interpreted to be the original source of the error. The new 
 If an error wrapped by the new error, either as an unnamed argument or with %w in the pattern, is a TracedError or wraps
 one further down its chain, the new error inherits from it:
 
-  - The first such TracedError provides the status code, fault code, hop, trace ID and stack trace, the last of which
+  - The first such TracedError provides the status code, fault code, trace ID and stack trace, the last of which
     is extended with the current location.
   - The properties of all such TracedErrors are merged, with those found first taking precedence.
   - A status code, fault code, trace ID or property given explicitly takes precedence over an inherited one.
@@ -192,7 +189,6 @@ func New(pattern string, args ...any) error {
 			if err.FaultCode == "" {
 				err.FaultCode = tracedErr.FaultCode
 			}
-			err.Hop = tracedErr.Hop
 			if err.Trace == "" || err.Trace == zeroTrace {
 				err.Trace = tracedErr.Trace
 			}
@@ -355,10 +351,6 @@ func (e *TracedError) String() string {
 		b.WriteString("\nfaultCode=")
 		b.WriteString(e.FaultCode)
 	}
-	if e.Hop != 0 {
-		b.WriteString("\nhop=")
-		b.WriteString(strconv.Itoa(e.Hop))
-	}
 	if e.Trace != "" && e.Trace != zeroTrace {
 		b.WriteString("\ntrace=")
 		b.WriteString(e.Trace)
@@ -399,11 +391,6 @@ func (e *TracedError) MarshalJSON() ([]byte, error) {
 	} else {
 		delete(m, "faultCode")
 	}
-	if e.Hop != 0 {
-		m["hop"] = e.Hop
-	} else {
-		delete(m, "hop")
-	}
 	if e.Stack != nil {
 		m["stack"] = e.Stack
 	} else {
@@ -419,7 +406,7 @@ func (e *TracedError) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON unmarshals the error from JSON.
 // Neither the type of the error nor any errors it wraps can be restored.
-// A negative hop is restored as 0. The property bag is restored empty rather than nil if there are no properties.
+// The property bag is restored empty rather than nil if there are no properties.
 func (e *TracedError) UnmarshalJSON(data []byte) error {
 	var j StreamedError
 	err := json.Unmarshal(data, &j)
@@ -430,7 +417,6 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 	e.Stack = slices.DeleteFunc(j.Stack, func(frame *StackFrame) bool { return frame == nil }) // Drop null frames
 	e.StatusCode = j.StatusCode
 	e.FaultCode = j.FaultCode
-	e.Hop = j.Hop
 	e.Trace = j.Trace
 
 	var m map[string]any
@@ -441,7 +427,6 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 	delete(m, "error")
 	delete(m, "statusCode")
 	delete(m, "faultCode")
-	delete(m, "hop")
 	delete(m, "stack")
 	delete(m, "trace")
 	if m == nil {
@@ -452,7 +437,7 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 }
 
 // Format the error based on the verb and flag.
-// %+v and %#v print the stack trace, status code, fault code, hop, trace ID and properties. %v, %s, %q, %x and %X format the error message as
+// %+v and %#v print the stack trace, status code, fault code, trace ID and properties. %v, %s, %q, %x and %X format the error message as
 // they would a standard error.
 func (e *TracedError) Format(s fmt.State, verb rune) {
 	switch verb {
@@ -472,7 +457,6 @@ type StreamedError struct {
 	Error      string        `json:"error" jsonschema:"example=message"`
 	StatusCode int           `json:"statusCode,omitzero"`
 	FaultCode  string        `json:"faultCode,omitzero"`
-	Hop        int           `json:"hop,omitzero"`
 	Trace      string        `json:"trace,omitzero"`
 	Stack      []*StackFrame `json:"stack,omitzero"`
 }

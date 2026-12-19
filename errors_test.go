@@ -757,7 +757,6 @@ func TestErrors_FaultCode(t *testing.T) {
 	assertEqual(t, http.StatusPaymentRequired, tracedErr.StatusCode)
 	assertEqual(t, "card_declined", tracedErr.FaultCode)
 	assertEqual(t, "card_declined", FaultCode(err))
-	assertEqual(t, 0, tracedErr.Hop)
 	assertEqual(t, map[string]any{"k": "v"}, tracedErr.Properties)
 	assertContains(t, tracedErr.String(), "faultCode=card_declined")
 
@@ -788,17 +787,14 @@ func TestErrors_FaultCode(t *testing.T) {
 	assertEqual(t, "", FaultCode(New("x")))
 	assertEqual(t, "", FaultCode(stderrors.New("x")))
 	assertEqual(t, "", FaultCode(nil))
-	assertEqual(t, 0, Hop(stderrors.New("x")))
-	assertEqual(t, 0, Hop(nil))
 }
 
 func TestErrors_FaultCodeInheritance(t *testing.T) {
 	t.Parallel()
 
 	inner := Convert(New("x", http.StatusNotFound, "[ack_timeout]"))
-	inner.Hop = 2
 
-	// Wrapping inherits the fault code and the hop
+	// Wrapping inherits the fault code
 	wrapped := []error{
 		Trace(inner),
 		Trace(inner, http.StatusServiceUnavailable),
@@ -810,61 +806,48 @@ func TestErrors_FaultCodeInheritance(t *testing.T) {
 	}
 	for _, err := range wrapped {
 		assertEqual(t, "ack_timeout", FaultCode(err))
-		assertEqual(t, 2, Hop(err))
 	}
-	assertContains(t, Convert(wrapped[0]).String(), "hop=2")
 
-	// An explicit fault code takes precedence, and the hop is still inherited
+	// An explicit fault code takes precedence
 	err := New("outer", inner, "[payment_failed]")
 	assertEqual(t, "payment_failed", FaultCode(err))
-	assertEqual(t, 2, Hop(err))
 	err = Trace(inner, "[ack_timeout]")
 	assertEqual(t, "ack_timeout", FaultCode(err))
-	assertEqual(t, 2, Hop(err))
 
-	// An error without a fault code passes its hop on
+	// An error without a fault code has none to pass on
 	noCode := Convert(New("y"))
-	noCode.Hop = 3
 	err = New("outer", noCode)
 	assertEqual(t, "", FaultCode(err))
-	assertEqual(t, 3, Hop(err))
 	err = New("outer", noCode, "[payment_failed]")
 	assertEqual(t, "payment_failed", FaultCode(err))
-	assertEqual(t, 3, Hop(err))
 
 	// Only the first TracedError is inherited from
 	err = New("outer", noCode, inner)
 	assertEqual(t, "", FaultCode(err))
-	assertEqual(t, 3, Hop(err))
 
-	// Joining several errors discards both
+	// Joining several errors discards their fault codes
 	err = Join(inner, noCode)
 	assertEqual(t, "", FaultCode(err))
-	assertEqual(t, 0, Hop(err))
 
 	// The original is not modified
 	assertEqual(t, "ack_timeout", inner.FaultCode)
-	assertEqual(t, 2, inner.Hop)
 }
 
 func TestErrors_FaultCodeJSON(t *testing.T) {
 	t.Parallel()
 
 	tracedErr := Convert(New("x", http.StatusNotFound, "[ack_timeout]", "k", "v"))
-	tracedErr.Hop = 2
 	b, err := json.Marshal(tracedErr)
 	assertNil(t, err)
 	var m map[string]any
 	err = json.Unmarshal(b, &m)
 	assertNil(t, err)
 	assertEqual(t, "ack_timeout", m["faultCode"])
-	assertEqual(t, 2.0, m["hop"])
 
 	var unmarshaled TracedError
 	err = json.Unmarshal(b, &unmarshaled)
 	assertNil(t, err)
 	assertEqual(t, "ack_timeout", unmarshaled.FaultCode)
-	assertEqual(t, 2, unmarshaled.Hop)
 	assertEqual(t, map[string]any{"k": "v"}, unmarshaled.Properties)
 
 	// The reserved names take precedence over properties of the same name
@@ -872,11 +855,9 @@ func TestErrors_FaultCodeJSON(t *testing.T) {
 		"error", "p",
 		"statusCode", "p",
 		"faultCode", "p",
-		"hop", "p",
 		"stack", "p",
 		"trace", "p",
 	))
-	tracedErr.Hop = 2
 	b, err = json.Marshal(tracedErr)
 	assertNil(t, err)
 	unmarshaled = TracedError{}
@@ -885,21 +866,18 @@ func TestErrors_FaultCodeJSON(t *testing.T) {
 	assertEqual(t, "x", unmarshaled.Error())
 	assertEqual(t, http.StatusNotFound, unmarshaled.StatusCode)
 	assertEqual(t, "ack_timeout", unmarshaled.FaultCode)
-	assertEqual(t, 2, unmarshaled.Hop)
 	assertEqual(t, len(tracedErr.Stack), len(unmarshaled.Stack))
 	assertEqual(t, "0123456789abcdef0123456789abcdef", unmarshaled.Trace)
 	assertEqual(t, map[string]any{}, unmarshaled.Properties)
 
-	// A zero fault code and hop drop properties of the same name
-	tracedErr = Convert(New("x", "faultCode", "p", "hop", "p", "k", "v"))
+	// An empty fault code drops a property of the same name
+	tracedErr = Convert(New("x", "faultCode", "p", "k", "v"))
 	b, err = json.Marshal(tracedErr)
 	assertNil(t, err)
 	m = nil
 	err = json.Unmarshal(b, &m)
 	assertNil(t, err)
 	_, ok := m["faultCode"]
-	assertTrue(t, !ok)
-	_, ok = m["hop"]
 	assertTrue(t, !ok)
 	assertEqual(t, "v", m["k"])
 }
@@ -931,16 +909,12 @@ func TestErrors_FaultCodeFromFirstTracedErrorOnly(t *testing.T) {
 	t.Parallel()
 
 	noCode := Convert(New("no code"))
-	noCode.Hop = 1
 	withCode := Convert(New("with code", "[ack_timeout]"))
-	withCode.Hop = 2
 
 	// Only the first TracedError is inherited from, even if it has no fault code
 	err := New("outer", noCode, withCode)
 	assertEqual(t, "", FaultCode(err))
-	assertEqual(t, 1, Hop(err))
 
 	err = New("outer", withCode, noCode)
 	assertEqual(t, "ack_timeout", FaultCode(err))
-	assertEqual(t, 2, Hop(err))
 }

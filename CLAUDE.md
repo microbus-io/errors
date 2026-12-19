@@ -20,22 +20,9 @@ sets the trace ID. The bracketed form is recognized only where a property name w
 as the value of a property stays a value. Its characters are restricted to ASCII letters, digits, `_`, `-` and `.`,
 so that a property name that merely starts and ends with brackets is not taken for a fault code.
 
-### The module carries the hop, and the transport defines it
-
-`Hop` counts the hops an error has made, and what a hop is belongs to the transport that carries errors between
-processes, not to this module. A transport might count each reply that brings an error back to a caller, so that hop 0
-is an error raised in the caller's own process and a higher hop one that came from further down the call chain. The
-module carries the count without changing it: it is inherited like the status code, from the first TracedError that an
-error wraps, nothing in the module sets it explicitly, and `UnmarshalJSON` restores it as it was marshaled. Decoding an
-error is not always a hop, as when an error is stored and read back, and which decodes are hops is the transport's to
-say.
-
-A fault code given explicitly does not reset the hop. Tying the hop to the fault code would let a process that tags an
-error it received, even with the code it already had, restart the count.
-
 ### Reserved names take precedence over properties
 
-Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `hop`,
-`stack` and `trace`. Those six names are reserved: each overwrites a property of the same name, and is removed when
-its field is zero, so a property cannot pose as one of them. `UnmarshalJSON` removes them before the remaining keys
-become `Properties`.
+Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `stack` and
+`trace`. Those five names are reserved: each overwrites a property of the same name, and is removed when its field is
+zero, so a property cannot pose as one of them. `UnmarshalJSON` removes them before the remaining keys become
+`Properties`.
