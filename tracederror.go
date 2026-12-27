@@ -18,17 +18,24 @@ package errors
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	stderrors "errors"
 	"fmt"
 	"io"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 const zeroTrace = "00000000000000000000000000000000"
+
+const (
+	// badKeyName is the name of the property that holds an argument of New that has no name.
+	badKeyName = "!BADKEY"
+	// badValuePrefix is prepended to the name of a property that cannot be encoded to JSON or decoded from it. The
+	// property by that name tells why, in place of the original.
+	badValuePrefix = "!BADVALUE_"
+)
 
 // Ensure interfaces
 var (
@@ -37,6 +44,8 @@ var (
 	_ = fmt.Formatter(&TracedError{})
 	_ = json.Marshaler(&TracedError{})
 	_ = json.Unmarshaler(&TracedError{})
+	_ = jsonv2.MarshalerTo(&TracedError{})
+	_ = jsonv2.UnmarshalerFrom(&TracedError{})
 )
 
 // TracedError is a standard Go error augmented with a stack trace, status code, fault code and property bag.
@@ -46,8 +55,13 @@ type TracedError struct {
 	Stack      []*StackFrame
 	StatusCode int
 	// FaultCode identifies the cause of the error, independent of its status code, such as "ack_timeout".
-	FaultCode  string
-	Trace      string
+	FaultCode string
+	Trace     string
+	// Properties are arbitrary name-value pairs. In JSON they are written beside the fields of the error, and the names
+	// "error", "statusCode", "faultCode", "stack" and "trace" are reserved for those fields: a property with one of these
+	// names is not written.
+	// Numbers decoded from JSON are float64, whatever their original type, so integers are exact only up to 2^53.
+	// Carry a larger integer, such as an ID, as a string.
 	Properties map[string]any
 }
 
@@ -170,7 +184,7 @@ func New(pattern string, args ...any) error {
 				i++
 			}
 		default:
-			err.Properties["!BADKEY"] = k
+			err.Properties[badKeyName] = k
 			i++
 		}
 	}
@@ -374,68 +388,6 @@ func (e *TracedError) String() string {
 	return b.String()
 }
 
-// MarshalJSON marshals the error to JSON.
-func (e *TracedError) MarshalJSON() ([]byte, error) {
-	m := map[string]any{}
-	if len(e.Properties) > 0 {
-		maps.Copy(m, e.Properties)
-	}
-	m["error"] = e.Error()
-	if e.StatusCode != 0 {
-		m["statusCode"] = e.StatusCode
-	} else {
-		delete(m, "statusCode")
-	}
-	if e.FaultCode != "" {
-		m["faultCode"] = e.FaultCode
-	} else {
-		delete(m, "faultCode")
-	}
-	if e.Stack != nil {
-		m["stack"] = e.Stack
-	} else {
-		delete(m, "stack")
-	}
-	if e.Trace != "" && e.Trace != zeroTrace {
-		m["trace"] = e.Trace
-	} else {
-		delete(m, "trace")
-	}
-	return json.Marshal(m)
-}
-
-// UnmarshalJSON unmarshals the error from JSON.
-// Neither the type of the error nor any errors it wraps can be restored.
-// The property bag is restored empty rather than nil if there are no properties.
-func (e *TracedError) UnmarshalJSON(data []byte) error {
-	var j StreamedError
-	err := json.Unmarshal(data, &j)
-	if err != nil {
-		return err
-	}
-	e.Err = stderrors.New(j.Error)
-	e.Stack = slices.DeleteFunc(j.Stack, func(frame *StackFrame) bool { return frame == nil }) // Drop null frames
-	e.StatusCode = j.StatusCode
-	e.FaultCode = j.FaultCode
-	e.Trace = j.Trace
-
-	var m map[string]any
-	err = json.Unmarshal(data, &m)
-	if err != nil {
-		return err
-	}
-	delete(m, "error")
-	delete(m, "statusCode")
-	delete(m, "faultCode")
-	delete(m, "stack")
-	delete(m, "trace")
-	if m == nil {
-		m = map[string]any{} // The JSON was null
-	}
-	e.Properties = m
-	return nil
-}
-
 // Format the error based on the verb and flag.
 // %+v and %#v print the stack trace, status code, fault code, trace ID and properties. %v, %s, %q, %x and %X format the error message as
 // they would a standard error.
@@ -452,7 +404,8 @@ func (e *TracedError) Format(s fmt.State, verb rune) {
 	}
 }
 
-// StreamedError is the schema used to marshal and unmarshal the traced error.
+// StreamedError is the schema of the JSON of a traced error, for those that describe it, such as in an OpenAPI document.
+// The properties of the error are written beside these fields, at the same level.
 type StreamedError struct {
 	Error      string        `json:"error" jsonschema:"example=message"`
 	StatusCode int           `json:"statusCode,omitzero"`
