@@ -664,3 +664,34 @@ func TestJSON_PanickyReason(t *testing.T) {
 		assertContains(t, string(b), `{"!BADVALUE_p":"errors.failingSilently: `)
 	})
 }
+
+func TestJSON_Severity(t *testing.T) {
+	t.Parallel()
+	forEachCaller(t, func(t *testing.T, c jsonCaller) {
+		tracedErr := Convert(New("x", "!WARN", "severity", "p"))
+		tracedErr.Stack = nil
+		b, err := c.marshal(tracedErr)
+		assertNil(t, err)
+		assertEqual(t, `{"error":"x","severity":"WARN","statusCode":500}`, string(b))
+		var decoded TracedError
+		assertNil(t, c.unmarshal(b, &decoded))
+		assertEqual(t, "WARN", decoded.Severity)
+		assertEqual(t, 0, len(decoded.Properties))
+
+		// The name is reserved even if there is no severity
+		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Properties: map[string]any{"severity": "p"}})
+		assertNil(t, err)
+		assertEqual(t, `{"error":"x"}`, string(b))
+
+		// An unknown severity is left out
+		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Severity: "FATAL"})
+		assertNil(t, err)
+		assertEqual(t, `{"error":"x"}`, string(b))
+		for _, severity := range []string{`"FATAL"`, `"warn"`, `4`, `null`} {
+			assertNil(t, c.unmarshal([]byte(`{"error":"x","severity":`+severity+`}`), &decoded))
+			assertEqual(t, "x", decoded.Error())
+			assertEqual(t, "", decoded.Severity)
+			assertEqual(t, 0, len(decoded.Properties))
+		}
+	})
+}

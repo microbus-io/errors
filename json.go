@@ -89,7 +89,7 @@ func (e *TracedError) MarshalJSONTo(enc *jsontext.Encoder) error {
 	propertyOptions := json.JoinOptions(options, json.WithMarshalers(within.marshalers()))
 
 	// Encode all members before writing any, so that a failure does not leave partial output behind
-	members := make(map[string]jsontext.Value, len(e.Properties)+5)
+	members := make(map[string]jsontext.Value, len(e.Properties)+6)
 	failures := map[string]string{}
 	add := func(name string, value any) {
 		encoded, failure := encodeProperty(value, propertyOptions)
@@ -127,6 +127,9 @@ func (e *TracedError) MarshalJSONTo(enc *jsontext.Encoder) error {
 	}
 	if e.FaultCode != "" {
 		fields["faultCode"] = e.FaultCode
+	}
+	if severity := knownSeverity(e.Severity); severity != "" {
+		fields["severity"] = severity
 	}
 	if e.Stack != nil {
 		fields["stack"] = e.Stack
@@ -217,7 +220,7 @@ func nesting(data jsontext.Value) (deepest int) {
 // isReserved reports whether name is that of a field of the error, which a property cannot take.
 func isReserved(name string) bool {
 	switch name {
-	case "error", "statusCode", "faultCode", "stack", "trace":
+	case "error", "statusCode", "faultCode", "severity", "stack", "trace":
 		return true
 	}
 	return false
@@ -300,11 +303,11 @@ field, and all others into the properties. Neither the type of the error nor any
 The property bag is restored empty rather than nil if there are no properties.
 
 As much of the error is read as possible. A field of the wrong type is left at its zero value, except that a message
-that is not a string is replaced by its JSON type in square brackets, such as "[object]". A property that cannot be
-decoded, which is one with a number too large for a float64, is left out. In its place, a property with its name
-prefixed with "!BADVALUE_" holds the type and the reason, such as "float64: value out of range". If the JSON is
-malformed or is not an object, the decoding error is returned, and is also set as the error. A null is an error with no
-message.
+that is not a string is replaced by its JSON type in square brackets, such as "[object]". An unknown severity is left
+empty too. A property that cannot be decoded, which is one with a number too large for a float64, is left out. In its
+place, a property with its name prefixed with "!BADVALUE_" holds the type and the reason, such as
+"float64: value out of range". If the JSON is malformed or is not an object, the decoding error is returned, and is also
+set as the error. A null is an error with no message.
 
 The decoder of the caller reads the JSON first and, by default, fails on invalid UTF-8 and on duplicate names. A caller
 that must not lose an error to these should decode with jsontext.AllowInvalidUTF8 and jsontext.AllowDuplicateNames.
@@ -324,6 +327,7 @@ type rawError struct {
 	Error      jsontext.Value            `json:"error"`
 	StatusCode jsontext.Value            `json:"statusCode"`
 	FaultCode  jsontext.Value            `json:"faultCode"`
+	Severity   jsontext.Value            `json:"severity"`
 	Trace      jsontext.Value            `json:"trace"`
 	Stack      jsontext.Value            `json:"stack"`
 	Properties map[string]jsontext.Value `json:",embed"`
@@ -344,6 +348,8 @@ func (e *TracedError) decode(data []byte) error {
 	*e = TracedError{Err: stderrors.New(msg)}
 	e.StatusCode, _ = decodeMember[int](raw.StatusCode)
 	e.FaultCode, _ = decodeMember[string](raw.FaultCode)
+	severity, _ := decodeMember[string](raw.Severity)
+	e.Severity = knownSeverity(severity)
 	e.Trace, _ = decodeMember[string](raw.Trace)
 	e.Stack, _ = decodeMember[[]*StackFrame](raw.Stack)
 	e.Stack = slices.DeleteFunc(e.Stack, func(frame *StackFrame) bool { return frame == nil }) // Drop null frames

@@ -20,6 +20,15 @@ sets the trace ID. The bracketed form is recognized only where a property name w
 as the value of a property stays a value. Its characters are restricted to ASCII letters, digits, `_`, `-` and `.`,
 so that a property name that merely starts and ends with brackets is not taken for a fault code.
 
+### An unspecified severity is empty
+
+`Severity` is a string rather than a `slog.Level`, whose zero value is `INFO`, so that an error with no severity can be
+told apart. It does not default to `ERROR`, because whoever logs the error may have a better default, such as one by
+status code. It is inherited as the fault code is, regardless of the status code.
+
+It is set with `"!WARN"` rather than `"[WARN]"`, which is a valid fault code. Only the four names in uppercase are
+recognized, so another string that starts with an exclamation mark stays the name of a property.
+
 ### The message of a wrapped error is included only on request
 
 `New("message", err)` wraps `err` but keeps its message out, and `New("message: %w", err)` includes it. An error can
@@ -29,10 +38,10 @@ are inherited all the same.
 
 ### Reserved names take precedence over properties
 
-Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `stack` and
-`trace`. Those five names are reserved: a property of the same name is skipped, even when its field is zero and left
-out, so a property cannot pose as one of them. Skipping it also keeps a duplicate name from being written, which
-`encoding/json/v2` refuses after part of the output is already out.
+Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `severity`,
+`stack` and `trace`. Those six names are reserved: a property of the same name is skipped, even when its field is zero
+and left out, so a property cannot pose as one of them. Skipping it also keeps a duplicate name from being written,
+which `encoding/json/v2` refuses after part of the output is already out.
 
 When unmarshaling, names match exactly, whatever the options of the caller. A caller on v1 `encoding/json` passes down
 its case-insensitive matching, with which a member `StatusCode` would overwrite `statusCode`. `UnmarshalJSONFrom`

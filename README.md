@@ -7,7 +7,7 @@
 [![Vulnerabilities](https://github.com/microbus-io/errors/actions/workflows/vulncheck.yaml/badge.svg?branch=main&event=push)](https://github.com/microbus-io/errors/actions/workflows/vulncheck.yaml)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FAJHnGkNqJ)
 
-The `errors` module augments Go's standard `errors` package to capture stack traces and associate HTTP status codes, fault codes and arbitrary properties with errors. For this purpose, it overrides and extends the standard `errors.New` constructor.
+The `errors` module augments Go's standard `errors` package to capture stack traces and associate HTTP status codes, fault codes, severities and arbitrary properties with errors. For this purpose, it overrides and extends the standard `errors.New` constructor.
 
 ```go
 import "github.com/microbus-io/errors" // instead of "errors"
@@ -41,7 +41,7 @@ err1 := errors.New("failed to read %s: %w", fileName, err) // The message includ
 err2 := errors.New("failed to read %s", fileName, err)     // The message does not include that of the original err
 ```
 
-In both cases the original error can be found with `errors.Is` and `errors.As`, and its status code, fault code, trace ID, stack trace and properties are inherited. Properties are therefore not hidden by leaving out the message.
+In both cases the original error can be found with `errors.Is` and `errors.As`, and its status code, fault code, severity, trace ID, stack trace and properties are inherited. Properties are therefore not hidden by leaving out the message.
 
 An HTTP status code can be attached to an error with either `errors.New` or `errors.Trace`. It can then be retrieved up the stack to respond to HTTP requests.
 
@@ -64,6 +64,14 @@ faultCode := errors.FaultCode(err) // "card_declined"
 
 An error that wraps another inherits its fault code, unless given one of its own. An error that wraps more than one `TracedError`, as `errors.New("message", err1, err2)` does, inherits the fault code of the first one only, even if it has no fault code and a later one does.
 
+A severity suggests how to log, trace or meter the error. It is one of the names of the levels of `slog`, set with an unnamed `"!DEBUG"`, `"!INFO"`, `"!WARN"` or `"!ERROR"`. It is inherited in the same way as the fault code, and is empty if not set.
+
+```go
+err := errors.New("nothing to see here", http.StatusNotFound, "!INFO")
+
+severity := errors.Severity(err) // "INFO"
+```
+
 Both `errors.New` and `errors.Trace` allow associating arbitrary properties with errors. Properties are not part of the error's `Error()` message. Rather, they can be retrieved up the call stack in a structured way. A common use case is associating a human-friendly message, and using a middleware to render custom error responses.
 
 ```go
@@ -77,7 +85,7 @@ name := errors.Convert(err).Properties["name"] // Retrieve the property
 ```
 
 The `fmt` verb `%v` is equivalent to the `err.Error()` message and prints the error message.
-The extended verb `%+v` is equivalent to `errors.Convert(err).String()` and prints the error message, status code, fault code, trace ID, properties and stack trace.
+The extended verb `%+v` is equivalent to `errors.Convert(err).String()` and prints the error message, status code, fault code, severity, trace ID, properties and stack trace.
 
 ```
 strconv.ParseInt: parsing "nan": invalid syntax
