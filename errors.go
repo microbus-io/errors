@@ -21,6 +21,9 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
+	"slices"
+	"strings"
 )
 
 var statusText = map[int]string{
@@ -89,13 +92,27 @@ var statusText = map[int]string{
 	511: "network authentication required",
 }
 
+// recoverRuntimeError sets the result to false if the function that defers it panics with a runtime error.
+func recoverRuntimeError(result *bool) {
+	if r := recover(); r != nil {
+		if _, ok := r.(runtime.Error); !ok {
+			panic(r)
+		}
+		*result = false
+	}
+}
+
 // As delegates to the standard Go's errors.As function.
-func As(err error, target any) bool {
+// It returns false if a method of an error in the chain panics with a runtime error, as those of a nil *url.Error do.
+func As(err error, target any) (ok bool) {
+	defer recoverRuntimeError(&ok)
 	return stderrors.As(err, target)
 }
 
 // Is delegates to the standard Go's errors.Is function.
-func Is(err, target error) bool {
+// It returns false if a method of an error in the chain panics with a runtime error, as those of a nil *url.Error do.
+func Is(err, target error) (ok bool) {
+	defer recoverRuntimeError(&ok)
 	return stderrors.Is(err, target)
 }
 
@@ -119,8 +136,35 @@ func Join(errs ...error) error {
 	case 1:
 		return Trace(err)
 	default:
-		return traceCaller(&TracedError{Err: stderrors.Join(errs...), StatusCode: 500, Properties: map[string]any{}})
+		joined := stderrors.Join(errs...)
+		if slices.ContainsFunc(errs, isNilPointer) { // Error, Is and As would call the methods of a nil pointer
+			var messages []string
+			var valid []error
+			for _, e := range errs {
+				if e == nil {
+					continue
+				}
+				if isNilPointer(e) {
+					messages = append(messages, nilMessage(e))
+				} else {
+					messages = append(messages, message(e))
+					valid = append(valid, e)
+				}
+			}
+			joined = wrapAll(strings.Join(messages, "\n"), valid)
+		}
+		return traceCaller(&TracedError{Err: joined, StatusCode: 500, Properties: map[string]any{}})
 	}
+}
+
+// nilMessage returns the message of an error that is a nil pointer, or "<nil>" if its Error method cannot handle one.
+func nilMessage(err error) (msg string) {
+	defer func() {
+		if r := recover(); r != nil {
+			msg = "<nil>"
+		}
+	}()
+	return err.Error()
 }
 
 // Unwrap delegates to the standard Go's errors.Wrap function.

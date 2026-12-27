@@ -20,6 +20,13 @@ sets the trace ID. The bracketed form is recognized only where a property name w
 as the value of a property stays a value. Its characters are restricted to ASCII letters, digits, `_`, `-` and `.`,
 so that a property name that merely starts and ends with brackets is not taken for a fault code.
 
+### The message of a wrapped error is included only on request
+
+`New("message", err)` wraps `err` but keeps its message out, and `New("message: %w", err)` includes it. An error can
+carry a secret or an internal detail, and its message reaches whoever receives the new error, so including it has to be
+the caller's choice. For the same reason nothing else reveals it, `%+v` included. The properties of the wrapped error
+are inherited all the same.
+
 ### Reserved names take precedence over properties
 
 Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `stack` and

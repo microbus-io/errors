@@ -22,6 +22,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -96,9 +97,15 @@ in square brackets.
 		"path", r.URL.Path,
 	)
 
-An unnamed error is interpreted to be the original source of the error. The new error is created to wrap the original error as if with
+An unnamed error is interpreted to be the original source of the error. The new error wraps it, so that it can be found
+with Is, As and Unwrap, but its message is not included in that of the new error. Use %w to include it.
 
-	fmt.Errorf(errorMessage+": %w", originalError)
+	New("failed to parse form", err)     // failed to parse form
+	New("failed to parse form: %w", err) // failed to parse form: unexpected EOF
+
+Leaving out the message keeps details, such as a secret, from whoever reads the error. The properties of the original
+error are inherited nonetheless, as described next. If the pattern is empty, as it is with Trace, and no status code
+comes before the error, the message is that of the original error.
 
 If an error wrapped by the new error, either as an unnamed argument or with %w in the pattern, is a TracedError or wraps
 one further down its chain, the new error inherits from it:
@@ -120,13 +127,21 @@ and digits, '_', '-' and '.' are allowed. A bracketed string with any other char
 
 An unnamed 32-character long hex string is interpreted to be a trace ID.
 
-A % sign that would format an error argument with a verb that cannot format an error, which is any verb other than %v,
-%s, %q, %x, %X, %T, %p or %w, is treated as literal text, as is a % sign at the end of the pattern. An example is the
-"% d" in "100% done". The error is then wrapped instead. To be safe with other arguments, write a literal % sign as %%.
+Write a literal % sign in the pattern as %%. Otherwise it is read as the start of a verb, as fmt does, even if a space
+follows it: the "% s" in "100% sure" is the verb %s with a flag. It consumes the next argument, and if that is an error,
+prints the message that would have been left out.
+
+	New("100%% sure", err) // 100% sure
+
+As a safeguard, a % sign that would format an error with a verb that cannot format an error, which is any verb other
+than %v, %s, %q, %x, %X, %T, %p or %w, is treated as literal text, as is a % sign at the end of the pattern. An example
+is the "% d" in "100% done". So are all the % signs after it, so the %w in "100% done: %w" does not include the message
+of the error, which is only wrapped.
 */
 func New(pattern string, args ...any) error {
 	err := &TracedError{Properties: map[string]any{}}
 	var wrapped []error // The errors that the new error wraps, in order
+	var hidden []error  // Those among them that the message does not include
 	i := 0
 	if pattern != "" {
 		// Important: Trace expects that an empty pattern will not wrap followup error objects
@@ -138,6 +153,10 @@ func New(pattern string, args ...any) error {
 			wrapped = append(wrapped, x.Unwrap())
 		case interface{ Unwrap() []error }:
 			wrapped = append(wrapped, x.Unwrap()...)
+		}
+		if slices.ContainsFunc(wrapped, isNilPointer) { // Is and As would call the methods of a nil pointer
+			wrapped = slices.DeleteFunc(wrapped, isNilPointer)
+			err.Err = wrapAll(err.Err.Error(), wrapped)
 		}
 	}
 	for i < len(args) {
@@ -152,13 +171,11 @@ func New(pattern string, args ...any) error {
 			if err.Err == nil {
 				// Important: Trace expects that an empty pattern will not wrap followup error objects
 				err.Err = k
-			} else if len(wrapped) == 0 {
-				// The message wraps no error, so wrap only this one, keeping it reachable through Unwrap
-				err.Err = fmt.Errorf("%s: %w", err.Err, k)
-			} else {
-				err.Err = fmt.Errorf("%w: %w", err.Err, k)
+				wrapped = append(wrapped, k)
+			} else if !isNilPointer(k) {
+				hidden = append(hidden, k)
+				wrapped = append(wrapped, k)
 			}
-			wrapped = append(wrapped, k)
 			i++
 		case string:
 			isHex := func(s string) bool {
@@ -188,6 +205,14 @@ func New(pattern string, args ...any) error {
 			i++
 		}
 	}
+	if len(hidden) > 0 {
+		errs := hidden
+		if len(wrapped) > len(hidden) && !isNilPointer(err.Err) {
+			errs = append([]error{err.Err}, hidden...) // The message wraps errors too
+		}
+		msg := message(err.Err)
+		err.Err = wrapAll(msg, errs)
+	}
 	// Inherit from the wrapped TracedErrors only now, so that explicit arguments take precedence regardless of their order
 	inherited := false
 	for _, w := range wrapped {
@@ -215,13 +240,45 @@ func New(pattern string, args ...any) error {
 		}
 	}
 	if err.Err == nil {
-		err.Err = stderrors.New("unspecified error")
+		err.Err = stderrors.New("")
 	}
 	if err.StatusCode == 0 {
 		err.StatusCode = 500
 	}
 	return traceCaller(err)
 }
+
+// wrapAll returns an error with the message that wraps errs, if any, without including their messages.
+func wrapAll(msg string, errs []error) error {
+	switch len(errs) {
+	case 0:
+		return stderrors.New(msg)
+	case 1:
+		return &wrapError{msg: msg, err: &errs[0]}
+	default:
+		return &wrapErrors{msg: msg, errs: &errs}
+	}
+}
+
+// wrapError wraps an error without including it in the message.
+// The error is held by a pointer, of which %#v prints only the address, so as not to reveal it. Implementing GoStringer
+// or Formatter instead would make As find this error, rather than the one it wraps, when looking for that interface.
+type wrapError struct {
+	msg string
+	err *error
+}
+
+func (e *wrapError) Error() string { return e.msg }
+func (e *wrapError) Unwrap() error { return *e.err }
+
+// wrapErrors wraps several errors without including them in the message. They are held by a pointer as in wrapError.
+type wrapErrors struct {
+	msg  string
+	errs *[]error
+}
+
+func (e *wrapErrors) Error() string   { return e.msg }
+func (e *wrapErrors) Unwrap() []error { return *e.errs }
 
 // isFaultCode reports whether s is a fault code enclosed in square brackets, such as "[card_declined]".
 func isFaultCode(s string) bool {

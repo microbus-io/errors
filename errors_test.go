@@ -91,7 +91,7 @@ func TestErrors_New(t *testing.T) {
 	// Formatted error message with wrapped error and status code
 	badDateStr := "2025-06-07T25:06:07Z"
 	_, originalErr := time.Parse(time.RFC3339, badDateStr)
-	err = New("failed to parse '%s'", badDateStr, originalErr, 400)
+	err = New("failed to parse '%s': %w", badDateStr, originalErr, 400)
 	tracedErr = Convert(err)
 	assertError(t, err)
 	assertEqual(t, "failed to parse '"+badDateStr+"': "+originalErr.Error(), err.Error())
@@ -111,7 +111,7 @@ func TestErrors_New(t *testing.T) {
 	err = New("", 400, originalErr)
 	tracedErr = Convert(err)
 	assertError(t, err)
-	assertEqual(t, "bad request: "+originalErr.Error(), err.Error())
+	assertEqual(t, "bad request", err.Error())
 	assertEqual(t, 400, tracedErr.StatusCode)
 
 	// Blank error message with wrapped error
@@ -127,7 +127,7 @@ func TestErrors_New(t *testing.T) {
 	// Blank error message
 	err = New("")
 	assertError(t, err)
-	assertNotEqual(t, "", err.Error())
+	assertEqual(t, "", err.Error())
 
 	// Last status codes wins
 	err = New("message", 5, 6, 7)
@@ -401,7 +401,9 @@ func TestErrors_TypedNil(t *testing.T) {
 	assertTrue(t, !Is(traced, os.ErrNotExist))
 
 	assertEqual(t, "<nil>", Join(err, nil).Error())
-	assertEqual(t, "failed: <nil>", New("failed", err).Error())
+	assertEqual(t, "failed", New("failed", err).Error())
+	assertEqual(t, "failed: <nil>", New("failed: %w", err).Error())
+	assertTrue(t, !Is(New("failed", err), os.ErrNotExist)) // The nil pointer is not exposed to Is and As
 	caught := CatchPanic(func() error {
 		panic(err)
 	})
@@ -429,7 +431,13 @@ func TestErrors_NilPointerCause(t *testing.T) {
 	assertEqual(t, 500, StatusCode(err))
 	assertEqual(t, "<nil>", Convert(err).Error())
 	assertEqual(t, "<nil>", Trace(err).Error())
-	assertEqual(t, "failed: <nil>", New("failed", err).Error())
+	other := stderrors.New("other")
+	assertEqual(t, "<nil>", Trace(err, other).Error())
+	assertTrue(t, Is(Trace(err, other), other))
+	assertTrue(t, !Is(Trace(err, other), os.ErrNotExist))
+	assertEqual(t, "failed", New("failed", err).Error())
+	assertEqual(t, "failed: <nil>", New("failed: %w", err).Error())
+	assertTrue(t, !Is(New("failed", err), os.ErrNotExist)) // The nil pointer is not exposed to Is and As
 	assertEqual(t, 500, StatusCode(fmt.Errorf("wrapped: %w", err)))
 }
 
@@ -463,7 +471,7 @@ func TestErrors_FormatVerbs(t *testing.T) {
 
 	// A directive that becomes literal text gives back the args it took, such as a * width
 	err := New("size %*d", http.StatusNotFound, stdErr)
-	assertEqual(t, "size %*d: boom", err.Error())
+	assertEqual(t, "size %*d", err.Error())
 	assertEqual(t, http.StatusNotFound, StatusCode(err))
 	assertTrue(t, Is(err, stdErr))
 }
@@ -473,17 +481,17 @@ func TestErrors_UnnamedCauseUnwraps(t *testing.T) {
 
 	cause := stderrors.New("cause")
 	err := New("failed", cause)
-	assertEqual(t, "failed: cause", err.Error())
+	assertEqual(t, "failed", err.Error())
 	assertEqual(t, cause, Unwrap(Unwrap(err)))
 
 	err = New("", http.StatusBadRequest, cause)
-	assertEqual(t, "bad request: cause", err.Error())
+	assertEqual(t, "bad request", err.Error())
 	assertEqual(t, cause, Unwrap(Unwrap(err)))
 
 	// With more than one cause, each remains reachable through Is
 	other := stderrors.New("other")
 	err = New("failed", cause, other)
-	assertEqual(t, "failed: cause: other", err.Error())
+	assertEqual(t, "failed", err.Error())
 	assertTrue(t, Is(err, cause))
 	assertTrue(t, Is(err, other))
 }
@@ -510,6 +518,167 @@ func TestErrors_NullStackFrame(t *testing.T) {
 	// A null frame in a stack built some other way is skipped when rendering
 	tracedErr.Stack = append(tracedErr.Stack, nil)
 	assertContains(t, tracedErr.String(), "f.go:1")
+}
+
+type valueError struct{ msg string }
+
+func (e valueError) Error() string { return e.msg }
+
+func TestErrors_NilPointerInChain(t *testing.T) {
+	t.Parallel()
+
+	var nilURLErr *url.Error
+	var nilPathErr *os.PathError
+	other := valueError{"other"}
+	for _, nilErr := range []error{nilURLErr, nilPathErr} {
+		// The nil pointer is left out of the chain, so the other error is found
+		for _, tc := range []struct {
+			err     error
+			message string
+		}{
+			{New("x: %w %w", nilErr, other), "x: <nil> other"},
+			{New("x: %w", nilErr, other), "x: <nil>"},
+			{New("x", nilErr, other), "x"},
+			{Trace(nilErr, other), "<nil>"},
+			{Join(nilErr, nil, other), "<nil>\nother"},
+		} {
+			assertEqual(t, tc.message, tc.err.Error())
+			assertTrue(t, stderrors.Is(tc.err, other))
+			assertTrue(t, !stderrors.Is(tc.err, os.ErrNotExist))
+			var found valueError
+			assertTrue(t, As(tc.err, &found))
+		}
+		assertEqual(t, "x: <nil>", New("x: %w", nilErr).Error())
+		assertEqual(t, "<nil>\n<nil>", Join(nilErr, nilErr).Error())
+
+		// The chain was made elsewhere
+		for _, err := range []error{nilErr, fmt.Errorf("x: %w", nilErr), New("y: %w", fmt.Errorf("x: %w", nilErr))} {
+			assertTrue(t, !Is(err, os.ErrNotExist))
+			var found valueError
+			assertTrue(t, !As(err, &found))
+		}
+	}
+
+	// Misuse still panics
+	defer func() {
+		assertTrue(t, recover() != nil)
+	}()
+	As(other, nil)
+}
+
+type goStringerError struct{}
+
+func (*goStringerError) Error() string    { return "cause" }
+func (*goStringerError) GoString() string { return "cause" }
+
+func TestErrors_WrapperNotFoundByInterface(t *testing.T) {
+	t.Parallel()
+
+	// The errors that hide a cause do not stand in for it when looking for an interface that fmt recognizes
+	for _, err := range []error{New("x", &goStringerError{}), New("x", stderrors.New("other"), &goStringerError{})} {
+		var found fmt.GoStringer
+		assertTrue(t, As(err, &found))
+		assertEqual(t, &goStringerError{}, found)
+	}
+}
+
+type nilSafeError struct{}
+
+func (e *nilSafeError) Error() string {
+	if e == nil {
+		return "nil but safe"
+	}
+	return "not nil"
+}
+
+func (e *nilSafeError) Format(s fmt.State, _ rune) { s.Write([]byte("formatted")) }
+
+func TestErrors_JoinNilSafeError(t *testing.T) {
+	t.Parallel()
+
+	var nilErr *nilSafeError
+	other := stderrors.New("other")
+	err := Join(nilErr, other)
+	assertEqual(t, "nil but safe\nother", err.Error())
+	assertTrue(t, Is(err, other))
+	var found *nilSafeError
+	assertTrue(t, !As(err, &found))
+}
+
+func TestErrors_WrapOrder(t *testing.T) {
+	t.Parallel()
+
+	// As finds the errors in the order of the arguments
+	var found valueError
+	assertTrue(t, As(New("x: %w", valueError{"first"}, valueError{"second"}), &found))
+	assertEqual(t, "first", found.msg)
+	assertTrue(t, As(Trace(valueError{"first"}, valueError{"second"}), &found))
+	assertEqual(t, "first", found.msg)
+	assertTrue(t, As(New("x", valueError{"first"}, valueError{"second"}), &found))
+	assertEqual(t, "first", found.msg)
+}
+
+func TestErrors_EmptyMessage(t *testing.T) {
+	t.Parallel()
+
+	assertEqual(t, "", New("").Error())
+	assertEqual(t, "", New("", "k", "v").Error())
+	assertEqual(t, 500, StatusCode(New("")))
+	assertEqual(t, "", New("", 499).Error()) // Fabric tells by this that the status code has no text
+	assertEqual(t, "", New("", 499, stderrors.New("cause")).Error())
+	assertEqual(t, "", Trace(stderrors.New("")).Error())
+	assertEqual(t, "", Trace(stderrors.New(""), stderrors.New("other")).Error())
+}
+
+func TestErrors_UnnamedCauseHidden(t *testing.T) {
+	t.Parallel()
+
+	secret := New("password is hunter2", http.StatusNotFound, "[db_login]", "k", "v")
+	other := stderrors.New("other secret")
+
+	hidden := []error{
+		New("login failed", secret),
+		New("login failed", secret, other),
+		New("login %s", "failed", secret),
+	}
+	for _, err := range hidden {
+		assertEqual(t, "login failed", err.Error())
+		assertTrue(t, !strings.Contains(fmt.Sprintf("%+v", err), "hunter2"))
+		b, jsonErr := json.Marshal(err)
+		assertNil(t, jsonErr)
+		assertTrue(t, !strings.Contains(string(b), "hunter2"))
+
+		// All but the message is inherited
+		assertTrue(t, Is(err, secret))
+		tracedErr := Convert(err)
+		assertEqual(t, http.StatusNotFound, tracedErr.StatusCode)
+		assertEqual(t, "db_login", tracedErr.FaultCode)
+		assertEqual(t, "v", tracedErr.Properties["k"])
+		assertEqual(t, 2, len(tracedErr.Stack))
+	}
+
+	// An unnamed error is hidden beside one that is included
+	err := New("login failed: %w", other, secret)
+	assertEqual(t, "login failed: other secret", err.Error())
+	assertTrue(t, Is(err, secret))
+
+	// A cause that is not a pointer is not revealed by %#v, nor by the errors that hold it
+	value := valueError{"hunter2"}
+	for _, err := range []error{New("f", value), New("f", value, value), New("f: %w", other, value)} {
+		assertTrue(t, Is(err, value))
+		panicked := CatchPanic(func() error { panic(err) })
+		for _, e := range []error{err, Convert(err).Err, Join(err, other), Join(err, nil), panicked} {
+			for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+				assertTrue(t, !strings.Contains(fmt.Sprintf(format, e), "hunter2"))
+			}
+		}
+	}
+
+	// Trace keeps the message of the first error
+	err = Trace(secret, other)
+	assertEqual(t, "password is hunter2", err.Error())
+	assertTrue(t, Is(err, secret))
+	assertTrue(t, Is(err, other))
 }
 
 func TestErrors_NewInheritsFromPatternWrap(t *testing.T) {
@@ -569,17 +738,21 @@ func TestErrors_LiteralPercent(t *testing.T) {
 
 	// A % sign that cannot format the error is literal text and the error is wrapped
 	err := New("100% done", inner)
-	assertEqual(t, "100% done: x", err.Error())
+	assertEqual(t, "100% done", err.Error())
 	assertTrue(t, Is(err, inner))
 	assertEqual(t, http.StatusNotFound, StatusCode(err))
 
 	err = New("%d%% done, 100% left", 5, inner)
-	assertEqual(t, "5% done, 100% left: x", err.Error())
+	assertEqual(t, "5% done, 100% left", err.Error())
 	assertTrue(t, Is(err, inner))
+
+	// An escaped % sign is always literal text
+	assertEqual(t, "100% sure", New("100%% sure", inner).Error())
+	assertEqual(t, "100% done: x", New("100%% done: %w", inner).Error())
 
 	// A trailing % sign is literal text
 	assertEqual(t, "progress: 100%", New("progress: 100%").Error())
-	assertEqual(t, "progress: 100%: x", New("progress: 100%", inner).Error())
+	assertEqual(t, "progress: 100%", New("progress: 100%", inner).Error())
 
 	// Verbs that can print an error still consume it
 	assertEqual(t, "failed: x", New("failed: %s", inner).Error())
@@ -669,7 +842,7 @@ func TestErrors_Unwrap(t *testing.T) {
 	arg1Err := stderrors.New("arg1")
 	arg2Err := stderrors.New("arg2")
 	err = New("failed: %w", inlineErr, arg1Err, "id", 123, arg2Err)
-	assertEqual(t, "failed: inline: arg1: arg2", err.Error())
+	assertEqual(t, "failed: inline", err.Error())
 	assertTrue(t, Is(err, inlineErr))
 	assertTrue(t, Is(err, arg1Err))
 	assertTrue(t, Is(err, arg2Err))
@@ -736,7 +909,7 @@ func TestErrors_AnonymousProperties(t *testing.T) {
 	// Errors
 	base := stderrors.New("base")
 	err := New("failed", base)
-	assertEqual(t, "failed: base", err.Error())
+	assertEqual(t, "failed", err.Error())
 	assertTrue(t, Is(err, base))
 
 	// Status code
