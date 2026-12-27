@@ -39,9 +39,12 @@ are inherited all the same.
 ### Reserved names take precedence over properties
 
 Properties are marshaled at the top level of the JSON object, beside `error`, `statusCode`, `faultCode`, `severity`,
-`stack` and `trace`. Those six names are reserved: a property of the same name is skipped, even when its field is zero
-and left out, so a property cannot pose as one of them. Skipping it also keeps a duplicate name from being written,
-which `encoding/json/v2` refuses after part of the output is already out.
+`stack` and `trace`. Those six names are reserved: a property of the same name is written with the prefix `!BADKEY_`,
+such as `!BADKEY_statusCode`, even when its field is zero and left out. It then cannot pose as the field, nor be lost
+without a trace. This also keeps a duplicate name from being written, which `encoding/json/v2` refuses after part of the
+output is already out. `%+v`, which prints the properties as `name=value` as it does the fields, does the same.
+
+The name is changed on output and not by `New`, because `Properties` is public and can be written to directly.
 
 When unmarshaling, names match exactly, whatever the options of the caller. A caller on v1 `encoding/json` passes down
 its case-insensitive matching, with which a member `StatusCode` would overwrite `statusCode`. `UnmarshalJSONFrom`

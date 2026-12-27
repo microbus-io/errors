@@ -1041,9 +1041,11 @@ func TestErrors_FaultCodeJSON(t *testing.T) {
 	assertEqual(t, "ack_timeout", unmarshaled.FaultCode)
 	assertEqual(t, len(tracedErr.Stack), len(unmarshaled.Stack))
 	assertEqual(t, "0123456789abcdef0123456789abcdef", unmarshaled.Trace)
-	assertEqual(t, map[string]any{}, unmarshaled.Properties)
+	assertEqual(t, map[string]any{
+		"!BADKEY_error": "p", "!BADKEY_statusCode": "p", "!BADKEY_faultCode": "p", "!BADKEY_stack": "p", "!BADKEY_trace": "p",
+	}, unmarshaled.Properties)
 
-	// An empty fault code drops a property of the same name
+	// The name is reserved even if there is no fault code
 	tracedErr = Convert(New("x", "faultCode", "p", "k", "v"))
 	b, err = json.Marshal(tracedErr)
 	assertNil(t, err)
@@ -1144,4 +1146,46 @@ func TestErrors_UnknownSeverity(t *testing.T) {
 	assertEqual(t, "", Convert(Trace(unknown)).Severity)
 	assertEqual(t, "", Convert(fmt.Errorf("y: %w", unknown)).Severity)
 	assertTrue(t, !strings.Contains(fmt.Sprintf("%+v", unknown), "\nseverity="))
+}
+
+func TestErrors_StringReservedNames(t *testing.T) {
+	t.Parallel()
+
+	properties := map[string]any{"error": "p", "stack": "p", "statusCode": "p", "faultCode": "p", "severity": "p", "trace": "p", "k": "v"}
+	for _, tracedErr := range []*TracedError{
+		{Err: stderrors.New("x"), Properties: properties},
+		{
+			Err: stderrors.New("x"), StatusCode: 404, FaultCode: "f", Severity: "WARN",
+			Trace: "0123456789abcdef0123456789abcdef", Properties: properties,
+		},
+	} {
+		s := tracedErr.String()
+		assertContains(t, s, "\nk=v")
+		for name := range properties {
+			if name != "k" {
+				assertTrue(t, !strings.Contains(s, "\n"+name+"=p"))
+				assertContains(t, s, "\n!BADKEY_"+name+"=p")
+			}
+		}
+	}
+
+	// A property that has the prefixed name is kept
+	s := (&TracedError{Err: stderrors.New("x"), Properties: map[string]any{"error": "p", "!BADKEY_error": "mine"}}).String()
+	assertEqual(t, "x\n!BADKEY_error=mine", s)
+}
+
+func TestErrors_ExplicitOverBadInherited(t *testing.T) {
+	t.Parallel()
+
+	received := &TracedError{Err: stderrors.New("inner"), StatusCode: 500, Properties: map[string]any{
+		"!BADKEY_statusCode": "inner", "!BADVALUE_ratio": "int: inner", "!BADVALUE_!BADKEY_trace": "int: inner", "!BADKEY_error": "kept",
+	}}
+	err := New("outer", received, "statusCode", "outer", "ratio", 0.5, "trace", "outer")
+	assertEqual(t, map[string]any{"statusCode": "outer", "ratio": 0.5, "trace": "outer", "!BADKEY_error": "kept"}, Convert(err).Properties)
+
+	// An error that has both keeps both
+	both := &TracedError{Err: stderrors.New("x"), StatusCode: 500, Properties: map[string]any{"ratio": 1, "!BADVALUE_ratio": "mine"}}
+	for range 20 {
+		assertEqual(t, both.Properties, Convert(Trace(both)).Properties)
+	}
 }

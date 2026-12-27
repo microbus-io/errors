@@ -52,7 +52,7 @@ func (e *TracedError) UnmarshalJSON(data []byte) error {
 
 /*
 MarshalJSONTo marshals the error to JSON. The properties are written beside the fields of the error, with all members
-sorted by name. A property with the name of a field, such as "statusCode", is not written.
+sorted by name. The name of a property that is also that of a field, such as "statusCode", is prefixed with "!BADKEY_".
 
 The options of the caller apply to the values of the properties, except that these hold for any caller:
 
@@ -105,6 +105,8 @@ func (e *TracedError) MarshalJSONTo(enc *jsontext.Encoder) error {
 			invalid = append(invalid, name)
 		} else if !isReserved(name) {
 			add(name, value)
+		} else if _, ok := e.Properties[badKeyPrefix+name]; !ok {
+			add(badKeyPrefix+name, value)
 		}
 	}
 	slices.Sort(invalid)

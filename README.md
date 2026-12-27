@@ -72,7 +72,9 @@ err := errors.New("nothing to see here", http.StatusNotFound, "!INFO")
 severity := errors.Severity(err) // "INFO"
 ```
 
-Both `errors.New` and `errors.Trace` allow associating arbitrary properties with errors. Properties are not part of the error's `Error()` message. Rather, they can be retrieved up the call stack in a structured way. A common use case is associating a human-friendly message, and using a middleware to render custom error responses.
+Both `errors.New` and `errors.Trace` allow associating arbitrary properties with errors. Properties are not part of the error's `Error()` message. Rather, they can be retrieved up the call stack in a structured way. A common use case is associating a human-friendly message, and using a middleware to render custom error responses. The names `error`, `statusCode`, `faultCode`, `severity`, `stack` and `trace` are reserved for the fields of the error. A property with one of these names is prefixed with `!BADKEY_` in JSON and in `%+v`.
+
+In JSON, a property that is an error is written as its message, and a property that cannot be encoded, such as a channel, is replaced by one that tells why, with its name prefixed with `!BADVALUE_`.
 
 ```go
 fileName := "non/existent.file"

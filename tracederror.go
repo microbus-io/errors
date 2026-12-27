@@ -33,6 +33,9 @@ const zeroTrace = "00000000000000000000000000000000"
 const (
 	// badKeyName is the name of the property that holds an argument of New that has no name.
 	badKeyName = "!BADKEY"
+	// badKeyPrefix is prepended to the name of a property that is reserved for a field of the error, when the property is
+	// written to JSON or printed.
+	badKeyPrefix = badKeyName + "_"
 	// badValuePrefix is prepended to the name of a property that cannot be encoded to JSON or decoded from it. The
 	// property by that name tells why, in place of the original.
 	badValuePrefix = "!BADVALUE_"
@@ -64,7 +67,7 @@ type TracedError struct {
 	Trace    string
 	// Properties are arbitrary name-value pairs. In JSON they are written beside the fields of the error, and the names
 	// "error", "statusCode", "faultCode", "severity", "stack" and "trace" are reserved for those fields: a property with
-	// one of these names is not written.
+	// one of these names is written with the prefix "!BADKEY_", and so it is printed by %+v.
 	// Numbers decoded from JSON are float64, whatever their original type, so integers are exact only up to 2^53.
 	// Carry a larger integer, such as an ID, as a string.
 	Properties map[string]any
@@ -249,8 +252,18 @@ func New(pattern string, args ...any) error {
 			}
 			err.Stack = cloneStack(tracedErr.Stack)
 		}
+		// A property that stands for one that was bad does not hide a new property by the original name
 		for k, v := range tracedErr.Properties {
-			if _, ok := err.Properties[k]; !ok {
+			if original := originalName(k); original != k {
+				_, replaced := err.Properties[original]
+				_, ok := err.Properties[k]
+				if !replaced && !ok {
+					err.Properties[k] = v
+				}
+			}
+		}
+		for k, v := range tracedErr.Properties {
+			if _, ok := err.Properties[k]; !ok && originalName(k) == k {
 				err.Properties[k] = v
 			}
 		}
@@ -262,6 +275,11 @@ func New(pattern string, args ...any) error {
 		err.StatusCode = 500
 	}
 	return traceCaller(err)
+}
+
+// originalName returns the name of a property less the prefixes that mark it as bad, if any.
+func originalName(name string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(name, badValuePrefix), badKeyPrefix)
 }
 
 // wrapAll returns an error with the message that wraps errs, if any, without including their messages.
@@ -436,6 +454,8 @@ func (e *TracedError) Unwrap() error {
 }
 
 // String returns a human-friendly representation of the traced error.
+// The name of a property that is reserved for a field of the error, such as "statusCode", is prefixed with "!BADKEY_", as
+// it is in JSON.
 func (e *TracedError) String() string {
 	var b strings.Builder
 	b.WriteString(e.Error())
@@ -456,6 +476,12 @@ func (e *TracedError) String() string {
 		b.WriteString(e.Trace)
 	}
 	for k, v := range e.Properties {
+		if isReserved(k) { // Would be taken for the field of the error
+			k = badKeyPrefix + k
+			if _, ok := e.Properties[k]; ok {
+				continue
+			}
+		}
 		b.WriteString("\n")
 		b.WriteString(k)
 		b.WriteString("=")

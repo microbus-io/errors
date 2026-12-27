@@ -24,6 +24,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -139,7 +140,26 @@ func TestJSON_ReservedNames(t *testing.T) {
 		tracedErr.Stack = nil
 		b, err := c.marshal(tracedErr)
 		assertNil(t, err)
-		assertEqual(t, `{"StatusCode":200,"error":"x","statusCode":410}`, string(b))
+		assertEqual(t, `{"!BADKEY_error":"p","!BADKEY_faultCode":"p","!BADKEY_stack":"p","!BADKEY_statusCode":1,"!BADKEY_trace":"p",`+
+			`"StatusCode":200,"error":"x","statusCode":410}`, string(b))
+		assertEqual(t, 1, tracedErr.Properties["statusCode"]) // Renamed only in the JSON
+
+		// The renamed property is an ordinary one from there on
+		var passedOn TracedError
+		assertNil(t, c.unmarshal(b, &passedOn))
+		again, err := c.marshal(&passedOn)
+		assertNil(t, err)
+		assertEqual(t, string(b), string(again))
+
+		// A property that has the prefixed name is kept
+		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Properties: map[string]any{"error": "p", "!BADKEY_error": "mine"}})
+		assertNil(t, err)
+		assertEqual(t, `{"!BADKEY_error":"mine","error":"x"}`, string(b))
+
+		// A value that cannot be encoded
+		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Properties: map[string]any{"error": math.NaN()}})
+		assertNil(t, err)
+		assertEqual(t, `{"!BADVALUE_!BADKEY_error":"float64: unsupported value: NaN","error":"x"}`, string(b))
 
 		var decoded TracedError
 		assertNil(t, c.unmarshal([]byte(`{"error":"x","statusCode":410,"StatusCode":200,"FaultCode":"severed","FAULTCODE":"severed"}`), &decoded))
@@ -672,16 +692,16 @@ func TestJSON_Severity(t *testing.T) {
 		tracedErr.Stack = nil
 		b, err := c.marshal(tracedErr)
 		assertNil(t, err)
-		assertEqual(t, `{"error":"x","severity":"WARN","statusCode":500}`, string(b))
+		assertEqual(t, `{"!BADKEY_severity":"p","error":"x","severity":"WARN","statusCode":500}`, string(b))
 		var decoded TracedError
 		assertNil(t, c.unmarshal(b, &decoded))
 		assertEqual(t, "WARN", decoded.Severity)
-		assertEqual(t, 0, len(decoded.Properties))
+		assertEqual(t, map[string]any{"!BADKEY_severity": "p"}, decoded.Properties)
 
 		// The name is reserved even if there is no severity
 		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Properties: map[string]any{"severity": "p"}})
 		assertNil(t, err)
-		assertEqual(t, `{"error":"x"}`, string(b))
+		assertEqual(t, `{"!BADKEY_severity":"p","error":"x"}`, string(b))
 
 		// An unknown severity is left out
 		b, err = c.marshal(&TracedError{Err: stderrors.New("x"), Severity: "FATAL"})
@@ -694,4 +714,27 @@ func TestJSON_Severity(t *testing.T) {
 			assertEqual(t, 0, len(decoded.Properties))
 		}
 	})
+}
+
+func TestJSON_SchemaMatchesCodec(t *testing.T) {
+	t.Parallel()
+
+	// The fields of StreamedError are those that are written, read and reserved
+	b, err := jsonv2.Marshal(&TracedError{
+		Err: stderrors.New("x"), StatusCode: 404, FaultCode: "f", Severity: "WARN", Trace: "t", Stack: []*StackFrame{{Function: "f"}},
+	})
+	assertNil(t, err)
+	var written map[string]any
+	assertNil(t, jsonv2.Unmarshal(b, &written))
+	schema := reflect.TypeFor[StreamedError]()
+	assertEqual(t, schema.NumField(), len(written))
+	for i := range schema.NumField() {
+		name, _, _ := strings.Cut(schema.Field(i).Tag.Get("json"), ",")
+		_, ok := written[name]
+		assertTrue(t, ok)
+		assertTrue(t, isReserved(name))
+	}
+	var decoded TracedError
+	assertNil(t, jsonv2.Unmarshal(b, &decoded))
+	assertEqual(t, 0, len(decoded.Properties))
 }
