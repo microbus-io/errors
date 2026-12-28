@@ -1094,68 +1094,14 @@ func TestErrors_FaultCodeFromFirstTracedErrorOnly(t *testing.T) {
 	assertEqual(t, "ack_timeout", FaultCode(err))
 }
 
-func TestErrors_Severity(t *testing.T) {
-	t.Parallel()
-
-	for _, severity := range []string{"DEBUG", "INFO", "WARN", "ERROR"} {
-		err := New("x", http.StatusBadRequest, "!"+severity, "[code]", "k", "v")
-		assertEqual(t, severity, Severity(err))
-		assertEqual(t, "code", FaultCode(err))
-		assertEqual(t, http.StatusBadRequest, StatusCode(err))
-		assertEqual(t, map[string]any{"k": "v"}, Convert(err).Properties)
-		assertContains(t, fmt.Sprintf("%+v", err), "\nseverity="+severity)
-	}
-
-	// Unspecified
-	assertEqual(t, "", Severity(nil))
-	assertEqual(t, "", Severity(New("x")))
-	assertEqual(t, "", Severity(stderrors.New("x")))
-	assertTrue(t, !strings.Contains(fmt.Sprintf("%+v", New("x")), "\nseverity="))
-
-	// Other strings are fault codes, or the names or values of properties
-	assertEqual(t, "WARN", FaultCode(New("x", "[WARN]")))
-	for _, name := range []string{"!warn", "!WARNING", "WARN", "!"} {
-		err := New("x", name, "v")
-		assertEqual(t, "", Severity(err))
-		assertEqual(t, "v", Convert(err).Properties[name])
-	}
-	err := New("x", "k", "!WARN")
-	assertEqual(t, "", Severity(err))
-	assertEqual(t, "!WARN", Convert(err).Properties["k"])
-
-	// Inherited unless specified, regardless of the status code
-	inner := New("inner", http.StatusNotFound, "!INFO")
-	assertEqual(t, "INFO", Severity(Trace(inner)))
-	assertEqual(t, "INFO", Severity(New("outer", inner, http.StatusInternalServerError)))
-	assertEqual(t, "INFO", Severity(New("outer: %w", inner)))
-	assertEqual(t, "INFO", Severity(fmt.Errorf("outer: %w", inner)))
-	assertEqual(t, "ERROR", Severity(New("outer", "!ERROR", inner)))
-	assertEqual(t, "ERROR", Severity(Trace(inner, "!ERROR")))
-	assertEqual(t, "INFO", Severity(inner))
-	assertEqual(t, "", Severity(New("outer", New("first"), inner)))
-	assertEqual(t, "", Severity(Join(inner, New("other"))))
-	assertEqual(t, "INFO", Severity(Join(inner, nil)))
-}
-
-func TestErrors_UnknownSeverity(t *testing.T) {
-	t.Parallel()
-
-	// A severity that is not one of the four is treated as unspecified, as it is in JSON
-	unknown := &TracedError{Err: stderrors.New("x"), StatusCode: 500, Severity: "FATAL"}
-	assertEqual(t, "", Severity(unknown))
-	assertEqual(t, "", Convert(Trace(unknown)).Severity)
-	assertEqual(t, "", Convert(fmt.Errorf("y: %w", unknown)).Severity)
-	assertTrue(t, !strings.Contains(fmt.Sprintf("%+v", unknown), "\nseverity="))
-}
-
 func TestErrors_StringReservedNames(t *testing.T) {
 	t.Parallel()
 
-	properties := map[string]any{"error": "p", "stack": "p", "statusCode": "p", "faultCode": "p", "severity": "p", "trace": "p", "k": "v"}
+	properties := map[string]any{"error": "p", "stack": "p", "statusCode": "p", "faultCode": "p", "trace": "p", "k": "v"}
 	for _, tracedErr := range []*TracedError{
 		{Err: stderrors.New("x"), Properties: properties},
 		{
-			Err: stderrors.New("x"), StatusCode: 404, FaultCode: "f", Severity: "WARN",
+			Err: stderrors.New("x"), StatusCode: 404, FaultCode: "f",
 			Trace: "0123456789abcdef0123456789abcdef", Properties: properties,
 		},
 	} {

@@ -117,10 +117,10 @@ func Is(err, target error) (ok bool) {
 }
 
 // Join aggregates multiple errors into one and captures a new stack trace.
-// If more than one of the errors is not nil, their status codes, fault codes, severities, trace IDs, properties
-// and stack traces are discarded and the joined error has status code 500.
-// If only one of the errors is not nil, it is traced as if with Trace, keeping its status code, fault code, severity,
-// trace ID, properties and stack trace.
+// If more than one of the errors is not nil, their status codes, fault codes, trace IDs, properties and stack
+// traces are discarded and the joined error has status code 500.
+// If only one of the errors is not nil, it is traced as if with Trace, keeping its status code, fault code, trace ID,
+// properties and stack trace.
 func Join(errs ...error) error {
 	var err error
 	var n int
@@ -185,10 +185,9 @@ func Trace(err error, a ...any) error {
 // If the error already supports this, it is returned as it is, unless its status code is 0, in which case it is wrapped
 // as described below so that the original is not modified.
 // If the error wraps a TracedError further down its chain, such as one wrapped by another package's error type, it is
-// converted to a new TracedError that wraps it and inherits the status code, fault code, severity, trace ID, properties
-// and stack trace of that TracedError. Only errors that wrap a single error are looked into. A chain that branches into
-// more than one error, as errors.Join or fmt.Errorf with several %w can create, has no single TracedError to inherit
-// from.
+// converted to a new TracedError that wraps it and inherits the status code, fault code, trace ID, properties and
+// stack trace of that TracedError. Only errors that wrap a single error are looked into. A chain that branches into more
+// than one error, as errors.Join or fmt.Errorf with several %w can create, has no single TracedError to inherit from.
 // Any other error, including a nil *TracedError held in a non-nil error, is converted to a new TracedError with status
 // code 500.
 // Note: Trace should be called to include the error's trace in the stack.
@@ -203,9 +202,8 @@ func Convert(err error) *TracedError {
 }
 
 // wrap returns a new TracedError that wraps err.
-// It inherits the status code, fault code, severity, trace ID, properties and stack trace of the TracedError that
-// findTraced finds in err's chain, if any, without sharing its properties or stack trace. The status code defaults to
-// 500.
+// It inherits the status code, fault code, trace ID, properties and stack trace of the TracedError that findTraced
+// finds in err's chain, if any, without sharing its properties or stack trace. The status code defaults to 500.
 func wrap(err error) *TracedError {
 	tracedErr := &TracedError{
 		Err:        err,
@@ -216,7 +214,6 @@ func wrap(err error) *TracedError {
 			tracedErr.StatusCode = inner.StatusCode
 		}
 		tracedErr.FaultCode = inner.FaultCode
-		tracedErr.Severity = knownSeverity(inner.Severity)
 		tracedErr.Trace = inner.Trace
 		tracedErr.Properties = maps.Clone(inner.Properties)
 		tracedErr.Stack = cloneStack(inner.Stack)
@@ -281,15 +278,6 @@ func FaultCode(err error) string {
 		return ""
 	}
 	return Convert(err).FaultCode
-}
-
-// Severity returns the severity associated with an error: "DEBUG", "INFO", "WARN" or "ERROR", or an empty string if
-// there is none or it is not one of these.
-func Severity(err error) string {
-	if err == nil {
-		return ""
-	}
-	return knownSeverity(Convert(err).Severity)
 }
 
 /*

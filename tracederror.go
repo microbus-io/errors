@@ -52,7 +52,7 @@ var (
 	_ = jsonv2.UnmarshalerFrom(&TracedError{})
 )
 
-// TracedError is a standard Go error augmented with a stack trace, status code, fault code, severity and property bag.
+// TracedError is a standard Go error augmented with a stack trace, status code, fault code and property bag.
 // The property bag of a TracedError created by this package is never nil, so properties can be added to it directly.
 type TracedError struct {
 	Err        error
@@ -60,14 +60,10 @@ type TracedError struct {
 	StatusCode int
 	// FaultCode identifies the cause of the error, independent of its status code, such as "ack_timeout".
 	FaultCode string
-	// Severity is how severe the error is: "DEBUG", "INFO", "WARN" or "ERROR", which are the names of the levels of slog.
-	// It is empty if unspecified, which leaves it to whoever logs the error to decide. Any other value is treated as
-	// unspecified.
-	Severity string
-	Trace    string
+	Trace     string
 	// Properties are arbitrary name-value pairs. In JSON they are written beside the fields of the error, and the names
-	// "error", "statusCode", "faultCode", "severity", "stack" and "trace" are reserved for those fields: a property with
-	// one of these names is written with the prefix "!BADKEY_", and so it is printed by %+v.
+	// "error", "statusCode", "faultCode", "stack" and "trace" are reserved for those fields: a property with one of these
+	// names is written with the prefix "!BADKEY_", and so it is printed by %+v.
 	// Numbers decoded from JSON are float64, whatever their original type, so integers are exact only up to 2^53.
 	// Carry a larger integer, such as an ID, as a string.
 	Properties map[string]any
@@ -75,7 +71,7 @@ type TracedError struct {
 
 /*
 New creates a new error, with a static or formatted message, optionally wrapping another error, attaching a status
-code, attaching a fault code, attaching a severity or attaching properties.
+code, attaching a fault code or attaching properties.
 
 In the simplest case, the pattern is a static string.
 
@@ -93,14 +89,13 @@ Properties are not part of the error's message and can be retrieved up the call 
 		"os", os,
 	)
 
-Five notable properties do not require a name: errors, integers, 32-character long hex strings, strings enclosed in
-square brackets, and the severities "!DEBUG", "!INFO", "!WARN" and "!ERROR".
+Four notable properties do not require a name: errors, integers, 32-character long hex strings and strings enclosed
+in square brackets.
 
 	New("failed to parse form",
 		err,
 		http.StatusBadRequest,
 		"[bad_form]",
-		"!WARN",
 		"ba0da7b3d3150f20702229c4521b58e9",
 		"path", r.URL.Path,
 	)
@@ -118,10 +113,10 @@ comes before the error, the message is that of the original error.
 If an error wrapped by the new error, either as an unnamed argument or with %w in the pattern, is a TracedError or wraps
 one further down its chain, the new error inherits from it:
 
-  - The first such TracedError provides the status code, fault code, severity, trace ID and stack trace, the last
-    of which is extended with the current location.
+  - The first such TracedError provides the status code, fault code, trace ID and stack trace, the last of which
+    is extended with the current location.
   - The properties of all such TracedErrors are merged, with those found first taking precedence.
-  - A status code, fault code, severity, trace ID or property given explicitly takes precedence over an inherited one.
+  - A status code, fault code, trace ID or property given explicitly takes precedence over an inherited one.
   - Only errors that wrap a single error are looked into. An error that branches into several errors, as with
     errors.Join or fmt.Errorf with more than one %w, has no single TracedError to inherit from.
 
@@ -132,11 +127,6 @@ error independent of its status code. The brackets are not part of the fault cod
 and digits, '_', '-' and '.' are allowed. A bracketed string with any other character is the name of a property.
 
 	New("card declined", http.StatusPaymentRequired, "[card_declined]")
-
-An unnamed "!DEBUG", "!INFO", "!WARN" or "!ERROR" is interpreted to be the severity of the error. The exclamation mark
-is not part of the severity. Any other string, such as "!warn", is the name of a property.
-
-	New("nothing to see here", http.StatusNotFound, "!INFO")
 
 An unnamed 32-character long hex string is interpreted to be a trace ID.
 
@@ -206,9 +196,6 @@ func New(pattern string, args ...any) error {
 			} else if isFaultCode(k) {
 				err.FaultCode = k[1 : len(k)-1]
 				i++
-			} else if strings.HasPrefix(k, "!") && knownSeverity(k[1:]) != "" {
-				err.Severity = k[1:]
-				i++
 			} else if i < len(args)-1 {
 				err.Properties[k] = args[i+1]
 				i += 2
@@ -243,9 +230,6 @@ func New(pattern string, args ...any) error {
 			}
 			if err.FaultCode == "" {
 				err.FaultCode = tracedErr.FaultCode
-			}
-			if err.Severity == "" {
-				err.Severity = knownSeverity(tracedErr.Severity)
 			}
 			if err.Trace == "" || err.Trace == zeroTrace {
 				err.Trace = tracedErr.Trace
@@ -326,15 +310,6 @@ func isFaultCode(s string) bool {
 		}
 	}
 	return true
-}
-
-// knownSeverity returns s if it is the name of a severity, or an empty string if it is not.
-func knownSeverity(s string) string {
-	switch s {
-	case "DEBUG", "INFO", "WARN", "ERROR":
-		return s
-	}
-	return ""
 }
 
 // formatArgs returns the format to pass to fmt.Errorf for the pattern, and how many of the leading args it consumes.
@@ -467,10 +442,6 @@ func (e *TracedError) String() string {
 		b.WriteString("\nfaultCode=")
 		b.WriteString(e.FaultCode)
 	}
-	if severity := knownSeverity(e.Severity); severity != "" {
-		b.WriteString("\nseverity=")
-		b.WriteString(severity)
-	}
 	if e.Trace != "" && e.Trace != zeroTrace {
 		b.WriteString("\ntrace=")
 		b.WriteString(e.Trace)
@@ -501,8 +472,8 @@ func (e *TracedError) String() string {
 }
 
 // Format the error based on the verb and flag.
-// %+v and %#v print the stack trace, status code, fault code, severity, trace ID and properties. %v, %s, %q, %x and %X
-// format the error message as they would a standard error.
+// %+v and %#v print the stack trace, status code, fault code, trace ID and properties. %v, %s, %q, %x and %X format
+// the error message as they would a standard error.
 func (e *TracedError) Format(s fmt.State, verb rune) {
 	switch verb {
 	case 'v':
@@ -522,7 +493,6 @@ type StreamedError struct {
 	Error      string        `json:"error" jsonschema:"example=message"`
 	StatusCode int           `json:"statusCode,omitzero"`
 	FaultCode  string        `json:"faultCode,omitzero"`
-	Severity   string        `json:"severity,omitzero" jsonschema:"enum=DEBUG,enum=INFO,enum=WARN,enum=ERROR"`
 	Trace      string        `json:"trace,omitzero"`
 	Stack      []*StackFrame `json:"stack,omitzero"`
 }
